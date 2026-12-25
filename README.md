@@ -1,4 +1,4 @@
-#Mini aplikacia cistenie dat
+
 Čistenie dát je jednoduchá webová aplikácia na rýchlu úpravu tabuliek zo súborov CSV a Excel bez písania vzorcov.
 Stačí nahrať súbor, zaškrtnúť potrebné úpravy, skontrolovať náhľad a stiahnuť vyčistené dáta. Súbor sa spracuje iba vo tvojom prehliadači.
 
