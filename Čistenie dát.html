@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="sk"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Čistenie dát</title>
+<meta name="claude:search" content="Nástroj na čistenie tabuliek z CSV a Excelu. Nahráte súbor, zvolíte úpravy ako odstránenie duplicít, medzier a prázdnych riadkov alebo zjednotenie čísel a dátumov, a stiahnete výsledok.">
+<style>
+:root{color-scheme:light;--bg:#f3f7f4;--card:#fff;--ink:#17261f;--mute:#5b6e63;--line:#d5e2da;--acc:#1f6b4a;--on:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#101814;--card:#18231d;--ink:#e6efe9;--mute:#9db1a5;--line:#2c3d33;--acc:#6fcf9f;--on:#0d1f16}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#101814;--card:#18231d;--ink:#e6efe9;--mute:#9db1a5;--line:#2c3d33;--acc:#6fcf9f;--on:#0d1f16}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:24px 16px}
+h1{margin:0 0 4px;font-size:28px}p{color:var(--mute);margin:4px 0 16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:12px}
+#drop{display:block;border:2px dashed var(--acc);text-align:center;padding:28px;cursor:pointer}
+label{display:block;margin:6px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:0 16px}
+button{background:var(--acc);color:var(--on);border:0;border-radius:6px;padding:10px 16px;font:inherit;cursor:pointer;margin:8px 8px 0 0}
+.wrap{overflow:auto;max-height:420px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{border-bottom:1px solid var(--line);padding:5px 8px;text-align:left;white-space:nowrap}
+th{position:sticky;top:0;background:var(--card)}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>Čistenie dát</h1>
+<p>Nahraj CSV alebo Excel. Súbor sa spracuje iba v tvojom prehliadači.</p>
+<div id="dl" style="margin-bottom:12px"><button id="csv">Stiahnuť vyčistené CSV</button><button id="xlsx">Stiahnuť vyčistený Excel</button></div>
+<section id="drop" tabindex="0">Pretiahni sem súbor alebo klikni a vyber ho<input id="file" type="file" accept=".csv,.txt,.xlsx,.xls" hidden></section>
+<p id="msg" role="status"></p>
+<div id="work" hidden>
+<section><div class="grid">
+<label><input type="checkbox" id="trim" checked> Odstrániť nadbytočné medzery</label>
+<label><input type="checkbox" id="empty" checked> Odstrániť prázdne riadky a stĺpce</label>
+<label><input type="checkbox" id="dup" checked> Odstrániť duplicitné riadky</label>
+<label><input type="checkbox" id="num"> Zjednotiť čísla (1 234,50 Kč → 1234,5)</label>
+<label><input type="checkbox" id="date"> Zjednotiť dátumy</label>
+<label><input type="checkbox" id="serial"> Previesť excelovský dátum (46082 → dátum) v stĺpcoch s „dátum“ v názve</label>
+<label>Formát dátumu <select id="fmt"><option value="sk">DD.MM.RRRR</option><option value="iso">RRRR-MM-DD</option></select></label>
+<label><input type="checkbox" id="nospace"> Odstrániť všetky medzery v bunkách</label>
+<label><input type="checkbox" id="diac"> Odstrániť diakritiku</label>
+<label><input type="checkbox" id="upper"> Všetko VEĽKÝMI písmenami</label>
+<label><input type="checkbox" id="cap"> Veľké prvé písmeno, ostatné malé</label>
+<label><input type="checkbox" id="fill"> Prázdne bunky doplniť textom „neuvedené“</label>
+</div></section>
+<section><p id="stats"></p><div class="wrap"><table id="tab"></table></div>
+</section>
+</div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let raw=[],out=[],name="data",dl=null;
+function date(s){
+  let m=s.match(/^(\d{1,2})[.\/]\s?(\d{1,2})[.\/]\s?(\d{4})$/),y,mo,d;
+  if(m)[,d,mo,y]=m; else if(m=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))[,y,mo,d]=m; else return s;
+  const t=new Date(Date.UTC(y,mo-1,d));
+  return t.getUTCMonth()==mo-1&&t.getUTCDate()==d?show(t):s;
+}
+function show(t){
+  const iso=t.toISOString().slice(0,10);
+  return $("fmt").value=="iso"?iso:iso.split("-").reverse().join(".");
+}
+function number(s){
+  let t=s.replace(/\s*(Kč|CZK|€|EUR)\s*/i,"").replace(/\s/g,"");
+  if(/^-?\d{1,3}(\.\d{3})+,\d+$/.test(t))t=t.replace(/\./g,"");
+  // kódy s úvodnou nulou a dlhé identifikátory ostávajú textom
+  if(!/^-?(0|[1-9]\d{0,14})([.,]\d+)?$/.test(t))return s;
+  return Number(t.replace(",","."));
+}
+function clean(){
+  if(!raw.length)return;
+  const on=id=>$(id).checked;
+  let rows=raw.map(r=>r.map(v=>{v=String(v??"");return on("trim")?v.replace(/\s+/g," ").trim():v}));
+  const width=rows.reduce((a,r)=>Math.max(a,r.length),0);
+  rows.forEach(r=>{while(r.length<width)r.push("")});
+  let [head,...body]=rows, emptied=0, dups=0;
+  if(on("empty")){
+    const n=body.length;
+    body=body.filter(r=>r.some(v=>v.trim()));emptied=n-body.length;
+    const keep=head.map((h,i)=>h.trim()||body.some(r=>r[i].trim()));
+    head=head.filter((_,i)=>keep[i]);body=body.map(r=>r.filter((_,i)=>keep[i]));
+  }
+  const isDate=head.map(h=>/d[áa]tum|date/i.test(h));
+  body=body.map(r=>r.map((v,i)=>{
+    let x=v;
+    // rozsah 20000–80000 zodpovedá rokom 1954–2119
+    if(on("serial")&&isDate[i]&&/^\d{5}([.,]\d+)?$/.test(x)){const n=Math.floor(Number(x.replace(",",".")));if(n>=20000&&n<=80000)x=show(new Date(Date.UTC(1899,11,30)+n*864e5))}
+    if(on("date"))x=date(x);
+    if(on("num"))x=number(x);
+    if(typeof x=="string"&&on("cap")&&x&&!/[@\d]/.test(x))x=x[0].toLocaleUpperCase("sk")+x.slice(1).toLocaleLowerCase("sk");
+    if(x===""&&on("fill"))x="neuvedené";
+    if(typeof x=="string"){
+      if(on("nospace"))x=x.replace(/\s/g,"");
+      if(on("diac"))x=x.normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+      if(on("upper"))x=x.toLocaleUpperCase("sk");
+    }
+    return x;
+  }));
+  if(on("dup")){
+    const seen=new Set(),n=body.length;
+    body=body.filter(r=>{const k=JSON.stringify(r);return !seen.has(k)&&seen.add(k)});
+    dups=n-body.length;
+  }
+  out=[head,...body];
+  $("stats").textContent=`Riadkov: ${raw.length-1} → ${body.length}. Odstránené prázdne: ${emptied}, duplicity: ${dups}. Náhľad ukazuje prvých 100 riadkov.`;
+  $("tab").replaceChildren(...out.slice(0,101).map((r,i)=>{
+    const tr=document.createElement("tr");
+    r.forEach(v=>{const c=document.createElement(i?"td":"th");c.textContent=v;tr.append(c)});
+    return tr;
+  }));
+}
+async function load(f){
+  if(!f)return;
+  try{
+    const buf=await f.arrayBuffer();
+    if(/\.xlsx?$/i.test(f.name)){
+      const wb=XLSX.read(buf);
+      raw=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:false,defval:""});
+    }else{
+      let text;
+      try{text=new TextDecoder("utf-8",{fatal:true}).decode(buf)}catch{text=new TextDecoder("windows-1250").decode(buf)}
+      raw=Papa.parse(text.replace(/^\uFEFF/,""),{skipEmptyLines:false}).data;
+    }
+    if(!raw.length)throw 0;
+    name=f.name.replace(/\.[^.]+$/,"");
+    $("msg").textContent=`Načítané: ${f.name}. Pri Exceli sa číta prvý hárok a prvý riadok sa berie ako hlavička.`;
+    $("work").hidden=false;clean();
+  }catch{$("msg").textContent="Súbor sa nepodarilo načítať. Skús ho uložiť ako CSV alebo XLSX a nahrať znova."}
+}
+$("drop").onclick=()=>$("file").click();
+$("drop").onkeydown=e=>{if(e.key=="Enter")$("file").click()};
+$("file").onclick=e=>e.stopPropagation();
+$("file").onchange=e=>load(e.target.files[0]);
+$("drop").ondragover=e=>e.preventDefault();
+$("drop").ondrop=e=>{e.preventDefault();load(e.dataTransfer.files[0])};
+$("work").onchange=clean;
+async function save(ext,data){
+  if(!out.length){$("msg").textContent="Najprv nahraj súbor, potom ho môžeš stiahnuť.";return}
+  const filename=`${name}_ocistene.${ext}`;
+  try{
+    if(dl)await dl.save({filename,data});
+    else{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([data]));a.download=filename;document.body.append(a);a.click();a.remove()}
+    $("msg").textContent=dl?"Súbor je uložený.":"Ak sa súbor nestiahol, otvor aplikáciu priamo na claude.ai po prihlásení."}
+  catch{$("msg").textContent="Súbor sa neuložil. Skús to znova a potvrď stiahnutie."}
+}
+$("csv").onclick=()=>save("csv","\uFEFF"+Papa.unparse(out.map(r=>r.map(v=>typeof v=="number"?String(v).replace(".",","):v)),{delimiter:";"}));
+$("xlsx").onclick=()=>{
+  if(!out.length)return save("xlsx","");
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(out),"Data");
+  save("xlsx",new Blob([XLSX.write(wb,{type:"array",bookType:"xlsx"})]));
+};
+(async()=>{dl=await window.claude?.use("downloads")})();
+</script></body></html>
